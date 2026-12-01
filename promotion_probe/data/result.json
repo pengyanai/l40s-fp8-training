@@ -1,0 +1,42 @@
+{
+  "gpu": "NVIDIA L40S",
+  "torch": "2.5.1+cu121",
+  "triton": "3.1.0",
+  "results": {
+    "fwd": {
+      "shape_mnk": [
+        384,
+        512,
+        256
+      ],
+      "max_abs": 0.021330954487552845,
+      "relative_l2": 0.00013943282105804232,
+      "relative_l2_vs_unquantized": 0.036796063132660435
+    },
+    "dgrad": {
+      "shape_mnk": [
+        384,
+        256,
+        512
+      ],
+      "max_abs": 0.0298612285503026,
+      "relative_l2": 0.00013970297588962954,
+      "relative_l2_vs_unquantized": 0.03688625096274764
+    },
+    "wgrad": {
+      "shape_mnk": [
+        512,
+        256,
+        384
+      ],
+      "max_abs": 0.02332624801002936,
+      "relative_l2": 0.00013966120859155954,
+      "relative_l2_vs_unquantized": 0.036519922355580124
+    },
+    "witness": {
+      "expected": 32772,
+      "actual": 32772.0,
+      "checked": 8192
+    }
+  }
+}

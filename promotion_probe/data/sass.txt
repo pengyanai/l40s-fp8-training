@@ -1,0 +1,18 @@
+cache/16e128316fdd58352d53ae8f58c99b9ece1dad70b859341199e32e58477464e7/_w8a8_triton_block_scaled_mm.cubin
+        /*5930*/                   QMMA.16832.F32.E4M3.E4M3 R116, R184.ROW, R88.COL, RZ ;
+        /*59a0*/                   QMMA.16832.F32.E4M3.E4M3 R116, R92.ROW, R96.COL, R116 ;
+        /*5a10*/                   QMMA.16832.F32.E4M3.E4M3 R116, R100.ROW, R104.COL, R116 ;
+        /*5a30*/                   QMMA.16832.F32.E4M3.E4M3 R180, R108.ROW, R112.COL, R116 ;
+        /*5a70*/                   STS.64 [R7.X4+0x6000], R180 ;
+        /*62c0*/                   LDS.128 R104, [R8.X4+0x6420] ;
+        /*6530*/                   FMUL R138, R22.reuse, R104 ;
+        /*7090*/                   FFMA R36, R138, R12.reuse, R36 ;
+cache/9f7c57e7d0ed013e0f3c7d8a3c364052cbe83e23fe4d1752500b206c059188f7/_w8a8_triton_block_scaled_mm.cubin
+        /*5ab0*/                   QMMA.16832.F32.E4M3.E4M3 R116, R184.ROW, R88.COL, RZ ;
+        /*5b20*/                   QMMA.16832.F32.E4M3.E4M3 R116, R92.ROW, R96.COL, R116 ;
+        /*5b90*/                   QMMA.16832.F32.E4M3.E4M3 R116, R100.ROW, R104.COL, R116 ;
+        /*5bb0*/                   QMMA.16832.F32.E4M3.E4M3 R180, R108.ROW, R112.COL, R116 ;
+        /*5bf0*/                   STS.64 [R7.X4+0x6000], R180 ;
+        /*6440*/                   LDS.128 R104, [R8.X4+0x6420] ;
+        /*66b0*/                   FMUL R138, R22.reuse, R104 ;
+        /*7210*/                   FFMA R36, R138, R12.reuse, R36 ;
