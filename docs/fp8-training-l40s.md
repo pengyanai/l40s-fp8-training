@@ -15,7 +15,7 @@ DeepSeek-V3 在 Hopper（sm90）上把这件事做成了（arXiv:2412.19437）�
 1. **细粒度量化（block-wise scaling）**——不给整个张量一个 scale，而是每 128 个元素一个 scale，把量化误差压到训练可接受的范围。
 2. **分段累加（staged accumulation / promotion）**——FP8 的矩阵乘累加器内部精度不够（见第三节），需要定期把部分和从窄累加器「提升」到 FP32。
 
-![DeepSeek-V3 图 6：Linear 层的混合精度框架——激活 1×128、权重 128×128 细粒度量化，FP8 前向，FP32 主权重/梯度](img/dsv3-fig6-linear-fp8.png)
+![DeepSeek-V3 图 6：Linear 层的混合精度框架——激活 1×128、权重 128×128 细粒度量化，FP8 前向，FP32 主权重/梯度](https://arxiv.org/html/2412.19437v2/fp8-frameworkv3.png)
 
 > DeepSeek-V3 图 6：Linear 层的混合精度框架——激活 1×128、权重 128×128 细粒度量化，FP8 前向，FP32 主权重/梯度
 
@@ -171,7 +171,7 @@ cuBLASLt per-tensor 1.73× 是真的，但 per-tensor 量化撞离群值，精�
 
 在 Hopper 上，DeepSeek 把「FP8 GEMM」和「FP32 提升」放进两个交替的 warpgroup，WGMMA 异步发射，TMA 后台喂数据——promotion 的代价被完全藏进 GEMM 的流水线里。在 Ada 上，`mma.sync` 是同步的、没有第二个 warpgroup、没有 TMA，于是 promotion 的那段 `STS.64 → LDS.128 → FMUL/FFMA`（第五节）**只能串行地暴露在关键路径上**，还因为 smem 耗尽堵死了更深流水线（`num_stages>3` 失败）。
 
-![DeepSeek-V3 图 7(b)：低精度 WGMMA 在 Tensor Core 上与 CUDA Core 的 FP32 累加交替进行——promotion 靠两个 warpgroup 交替才能藏进流水线](img/dsv3-fig7-mixed-matmul.png)
+![DeepSeek-V3 图 7(b)：低精度 WGMMA 在 Tensor Core 上与 CUDA Core 的 FP32 累加交替进行——promotion 靠两个 warpgroup 交替才能藏进流水线](https://arxiv.org/html/2412.19437v2/fp8-128accumulatorv4.png)
 
 > DeepSeek-V3 图 7(b)：低精度 WGMMA 在 Tensor Core 上与 CUDA Core 的 FP32 累加交替进行——promotion 靠两个 warpgroup 交替才能藏进流水线
 
