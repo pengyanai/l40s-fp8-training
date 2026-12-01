@@ -14,6 +14,8 @@ DeepSeek-V3 在 Hopper（sm90）上把这件事做成了，靠两个手法：
 1. **细粒度量化（block-wise scaling）**——不给整个张量一个 scale，而是每 128 个元素一个 scale，把量化误差压到训练可接受的范围。
 2. **分段累加（staged accumulation / promotion）**——FP8 的矩阵乘累加器内部精度不够（见第三节），需要定期把部分和从窄累加器「提升」到 FP32。
 
+![DeepSeek-V3 图 6：Linear 层的混合精度框架——激活 1×128、权重 128×128 细粒度量化，FP8 前向，FP32 主权重/梯度](img/dsv3-fig6-linear-fp8.png)
+
 问题在于：**L40S 是 sm89（Ada），不是 sm90（Hopper）。** 这两代硬件在 FP8 上的能力差，决定了 DeepSeek 的配方不能原样搬过来。本文就是在 L40S 上把这条迁移路径测了一遍，结论是：搬不动。
 
 ---
@@ -29,6 +31,19 @@ FP8 只有 3 位尾数加 4 位指数，动态范围和精度都远小于 BF16�
 | per-tensor | 1 个标量 | 最差 | 最低（输出乘一次） |
 | per-token / per-channel | 向量（每行/每列一个） | 中 | 外积，rank-1 |
 | block / 细粒度 | 矩阵（每块一个） | 最好 | 高（scale 是矩阵，要按块对齐） |
+
+scale 的形状随粒度变化，正是「精度」这根轴的实质（示意，取自 `promotion_probe/probe.py`）：
+
+```python
+# per-tensor：scale 是 1 个标量
+scale = x.abs().max() / 448
+xq    = (x / scale).to(torch.float8_e4m3fn)
+
+# per-token-128（细粒度）：scale 是 (M, K//128) 矩阵
+blocks = x.view(M, K // 128, 128)
+scale  = blocks.abs().amax(-1) / 448          # 每个 128 块一个 scale
+xq     = (blocks / scale[..., None]).to(torch.float8_e4m3fn)
+```
 
 为什么需要细粒度：LLM 的激活和权重里有**离群值**——极少数值的大小是其余值的 10–100 倍。per-tensor 时 scale 由全张量最大绝对值决定，这 0.1% 的大值把 scale 撑大，剩下 99.9% 的小值被压进 FP8 区间底部，被量化误差抹掉。粒度越细，每个子区域自己算 scale，离群值只污染自己所在的块。
 
@@ -71,7 +86,15 @@ FP8 只有 3 位尾数加 4 位指数，动态范围和精度都远小于 BF16�
 纯 per-tensor 下（同样的标量 scale），Triton 的 `mma.sync` 也跑 1.209 ms，而 cuBLASLt 只要 0.858 ms。这 1.41× 是 Triton 代码生成相对 cuBLASLt 的固定差距，调 tile 参数追不平。
 
 **第二段：块缩放 promotion，1.54×。**
-从「纯 dot」（1.209 ms）到「带尺度乘法」（1.864 ms）的代价。这段是细粒度 scale 逼出来的。
+从「纯 dot」（1.209 ms）到「带尺度乘法」（1.864 ms）的代价。这段是细粒度 scale 逼出来的。两臂只差一行（`promotion_probe/w8a8_kern.py`）：
+
+```python
+# 纯 dot（无尺度乘法）：1.209 ms
+accumulator += tl.dot(a, b)
+
+# 带尺度乘法（真实路径）：1.864 ms —— 差的就是这 1.54×
+accumulator += tl.dot(a, b) * a_s[:, None] * b_s[None, :]
+```
 
 第二段尤其值得说清，因为它**不是**很多人以为的原因。直觉会说「FP22 累加器折算很贵」，但第三节已经说了：折算只是几条寄存器 FADD，不贵。真正贵的是 **scale 的形状**：
 
@@ -113,6 +136,7 @@ cuBLASLt per-tensor 1.73× 是真的，但 per-tensor 量化撞离群值，精�
 2. **只针对训练。** FP8 在**推理**侧仍然成立——推理是单次前向、误差容忍度和性质与训练不同，per-tensor 或适度细粒度的取舍不一样。本文不否定推理侧 FP8。
 3. **形状是训练形状（K 较大、反向两条 GEMM）。** promotion 成本随 K 迭代次数放大，小 K 或前向的结论会不同。
 4. **「不准」是相对训练精度预算而言。** per-tensor FP8 对某些低精度容忍的场景未必不可用，但不在「训练」这个预设里。
+5. **收益有限不是 Ada 独有。** 在 AMD MI300X（有真正快的 FP8 矩阵核）上，PyTorch/torchao 的 rowwise FP8 对 Llama3-8B 只拿到 **+13.4%** 吞吐，且 weight-update GEMM 保持 BF16、前向与 dgrad 才走 FP8——离 2× 纸面峰值很远。「FP8 矩阵核快」不等于「训练端到端翻倍」，细粒度 scale 与累加的代价跨硬件都在；L40S 只是把这个差距拉得更开（直接慢于 BF16）。
 
 ---
 
@@ -143,6 +167,10 @@ cuBLASLt per-tensor 1.73× 是真的，但 per-tensor 量化撞离群值，精�
 | 显存/互联 | HBM3 + NVLink | GDDR6 + PCIe | 通信重叠能力差 ~30× |
 
 在 Hopper 上，DeepSeek 把「FP8 GEMM」和「FP32 提升」放进两个交替的 warpgroup，WGMMA 异步发射，TMA 后台喂数据——promotion 的代价被完全藏进 GEMM 的流水线里。在 Ada 上，`mma.sync` 是同步的、没有第二个 warpgroup、没有 TMA，于是 promotion 的那段 `STS.64 → LDS.128 → FMUL/FFMA`（第五节）**只能串行地暴露在关键路径上**，还因为 smem 耗尽堵死了更深流水线（`num_stages>3` 失败）。
+
+![DeepSeek-V3 图 7(b)：低精度 WGMMA 在 Tensor Core 上与 CUDA Core 的 FP32 累加交替进行——promotion 靠两个 warpgroup 交替才能藏进流水线](img/dsv3-fig7-mixed-matmul.png)
+
+旁证写进了 CUTLASS 自身的 kernel 名里：Hopper 的 FP8 GEMM **默认**走 `KernelTmaWarpSpecializedCooperativeFP8BlockScaledAccum`（CUDA Core 累加 + warp 特化），纯 Tensor Core 的 `KernelTmaWarpSpecializedFP8FastAccum` 是「以精度换速度」的可选支——「promotion 需要 warp specialization」不是推断，是 API 签名。
 
 所以「不能走 DeepSeek 的路自建 infra」的准确含义是三层：
 
@@ -177,5 +205,9 @@ cuBLASLt per-tensor 1.73× 是真的，但 per-tensor 量化撞离群值，精�
 7. **Transformer Engine** —— NVIDIA 的 FP8 训练 recipe（Delayed/Current scaling），sm89 上块缩放的 `cc >= 9.0` 门槛出处。<https://github.com/NVIDIA/TransformerEngine>
 8. **PyTorch `torch._scaled_mm`** —— per-tensor FP8 GEMM 的 cuBLASLt 入口（本文的 per-tensor 上限）。<https://pytorch.org/docs/stable/generated/torch._scaled_mm.html>
 9. **vLLM w8a8 block-scaled GEMM** —— 本仓 `promotion_probe/w8a8_kern.py` 的来源（`_w8a8_triton_block_scaled_mm`，逐字节抽取）。<https://github.com/vllm-project/vllm>
+10. **Colfax Research: DeepSeek R1 and FP8 Mixed-Precision Training** —— 逐条解读 DeepSeek-V3 的 FP8 配方；坐实 Hopper 的 FP8 GEMM **默认**走 CUDA Core 累加（`KernelTmaWarpSpecializedCooperativeFP8BlockScaledAccum`），纯 Tensor Core 的 `FP8FastAccum` 是以精度换速度。<https://research.colfax-intl.com/deepseek-r1-and-fp8-mixed-precision-training/>
+11. **A Comprehensive FP8 Training Recipe for Reasoning-Enhanced Language Models**（arXiv:2509.22536）—— 独立给出「per-tensor / per-block / per-token」三档量化粒度（块量化权重 + token 量化激活），佐证本文 §二的粒度轴。<https://arxiv.org/html/2509.22536>
+12. **NVIDIA: Floating-Point 8 — An Introduction to Efficient Lower-Precision AI Training** —— E4M3 范围 ±448、E5M2 范围 ±57,344 的出处（本文量化代码里的 `/448` 即由此）。<https://developer.nvidia.com/blog/floating-point-8-an-introduction-to-efficient-lower-precision-ai-training/>
+13. **PyTorch: FP8 Training on AMD GPUs with TorchTitan and TorchAO** —— MI300X 上 rowwise FP8 对 Llama3-8B 只 +13.4%、wgrad 保持 BF16 的跨硬件旁证。<https://pytorch.org/blog/fp8-training-on-amd-gpus-with-torchtitan-and-torchao-upstreaming-performance-improvements/>
 
 > 数据与脚本：本仓 `promotion_probe/`（块缩放反向 GEMM 探针与调优）、`ab_rowwise/`（torchao float8 整步 A/B）；数字汇总见 `RESULTS.md`；判据与决策树见 `docs/DESIGN.md`。
